@@ -220,6 +220,14 @@
     </label>
     <p class="note">번역이 틀리는 단어를 적어 두면 항상 그대로 번역합니다. 대화에서 번역 문장을 눌러 고칠 수도 있습니다.</p>
     <label class="check"><input id="tts" type="checkbox"> 사진 분석 결과를 음성으로 읽기</label>
+    <fieldset class="voice-set">
+      <legend>목소리</legend>
+      <label>언어 <select id="voice-lang"></select></label>
+      <label>목소리 <select id="voice-pick"></select></label>
+      <label>속도 <input id="voice-rate" type="range" min="0.6" max="1.5" step="0.1"> <output id="voice-rate-out"></output></label>
+      <button id="voice-test" type="button" class="pill">들어보기</button>
+      <p class="note">후보는 이 기기에 설치된 목소리예요. 없는 언어는 기기 설정(TTS)에서 음성을 내려받으면 나타나요.</p>
+    </fieldset>
     <label class="check"><input id="sfx" type="checkbox"> 효과음 (메모 저장·번역 완료)</label>
     <p id="account-note" class="note" hidden></p>
     <p id="version-note" class="note"></p>

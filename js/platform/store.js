@@ -11,6 +11,8 @@ const DEFAULTS = {
   tts: true,
   glossary: '', // "마운자로 = Mounjaro" per line
   flipTop: true,
+  voices: {}, // language tag -> speechSynthesis voiceURI (empty = device default)
+  rate: 1,    // speech speed
 };
 
 export function loadSettings(storage = globalThis.localStorage) {

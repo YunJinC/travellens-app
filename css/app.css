@@ -285,3 +285,8 @@ dialog.phrase-show .note { color: #888; }
 .memo .memo-actions { padding: 0 4px; }
 .memo .memo-actions .pill { min-height: 36px; padding: 0 14px; font-size: .85rem; }
 #memo-box .pill.lang { display: flex; flex-direction: row; align-items: center; justify-content: space-between; }
+.voice-set { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; margin: 0; }
+.voice-set legend { padding: 0 6px; font-size: .85rem; color: var(--dim); }
+.voice-set label { display: grid; gap: 4px; font-size: .85rem; color: var(--dim); }
+.voice-set select { min-height: 42px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); font: inherit; padding: 0 10px; }
+.voice-set .pill { justify-self: start; }

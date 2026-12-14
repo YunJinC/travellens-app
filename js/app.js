@@ -6,7 +6,8 @@ import { isPhotoCommand, photoRequest, speechText } from './core/photo.js';
 import { createSpeechListener } from './platform/speech.js';
 import { createMicListener } from './platform/mic.js';
 import { openCamera, closeCamera, snapFrame } from './platform/camera.js';
-import { createSpeaker } from './platform/tts.js';
+import { createSpeaker, setVoicePrefs, availableVoices } from './platform/tts.js';
+import { voicesFor, voiceLabel, clampRate } from './core/voices.js';
 import { loadSettings, saveSettings as saveLocal } from './platform/store.js';
 import { initMenu } from './menu.js';
 import { initPhrases } from './phrases.js';
@@ -281,6 +282,7 @@ const mic = createMicListener({
   onSpeaking(active) { $('bottom-interim').textContent = active ? '듣고 있어요…' : ''; },
 });
 
+setVoicePrefs(settings);
 const speaker = createSpeaker({
   onStart() { speech?.pause(); mic.pause(); },
   onEnd() { speech?.resume(); mic.resume(); },
@@ -461,6 +463,38 @@ function closePhoto() {
 
 let draft; // settings being edited in the dialog
 
+// ---- voice choice (candidates come from the voices installed on this device)
+function fillVoicePick() {
+  const tag = $('voice-lang').value;
+  const list = voicesFor(availableVoices(), tag);
+  const pick = $('voice-pick');
+  pick.replaceChildren(new Option('기본 목소리', ''), ...list.map((v) => new Option(voiceLabel(v), v.voiceURI)));
+  pick.value = list.some((v) => v.voiceURI === draft.voices?.[tag]) ? draft.voices[tag] : '';
+}
+function showVoiceFields() {
+  const langs = [MY_LANGUAGE, ...PARTNER_LANGUAGES];
+  $('voice-lang').replaceChildren(...langs.map((l) => new Option(l.label, l.tag)));
+  $('voice-lang').value = partner().tag;
+  $('voice-rate').value = clampRate(draft.rate);
+  $('voice-rate-out').textContent = `${clampRate(draft.rate).toFixed(1)}배`;
+  fillVoicePick();
+}
+function keepVoiceFields() {
+  draft.voices = { ...draft.voices, [$('voice-lang').value]: $('voice-pick').value };
+  draft.rate = clampRate($('voice-rate').value);
+}
+$('voice-lang').addEventListener('change', fillVoicePick); // the previous language's choice was stored when it was picked
+$('voice-pick').addEventListener('change', () => { draft.voices = { ...draft.voices, [$('voice-lang').value]: $('voice-pick').value }; });
+$('voice-rate').addEventListener('input', () => { $('voice-rate-out').textContent = `${clampRate($('voice-rate').value).toFixed(1)}배`; });
+$('voice-test').addEventListener('click', () => {
+  keepVoiceFields();
+  setVoicePrefs(draft);
+  const tag = $('voice-lang').value;
+  const lang = [MY_LANGUAGE, ...PARTNER_LANGUAGES].find((l) => l.tag === tag);
+  speaker.speak(tag === MY_LANGUAGE.tag ? '안녕하세요. 이 목소리로 읽어 드립니다.' : lang.waiting, tag);
+});
+globalThis.speechSynthesis?.addEventListener?.('voiceschanged', () => { if ($('settings')?.open) fillVoicePick(); });
+
 function showProviderFields() {
   const p = draft.provider;
   $('key').value = draft.keys[p] ?? '';
@@ -482,6 +516,8 @@ function openSettings(message = '') {
   $('engine').value = draft.engine;
   $('tts').checked = draft.tts;
   $('sfx').checked = draft.sfx !== false;
+  showVoiceFields();
+  void checkNewVersion();
   $('glossary').value = draft.glossary ?? '';
   showProviderFields();
   renderFavList();
@@ -512,8 +548,10 @@ function saveDialog() {
   draft.glossary = $('glossary').value;
   draft.tts = $('tts').checked;
   draft.sfx = $('sfx').checked;
+  keepVoiceFields();
   if (running) stopListening();
   settings = { ...draft, partner: settings.partner, flipTop: settings.flipTop };
+  setVoicePrefs(settings);
   renderControls();
   renderQuickModels();
   if (!saveSettings(settings)) status('브라우저가 저장을 막았습니다. 이번 화면에서만 적용됩니다', true);
@@ -692,6 +730,7 @@ function applyRemote(remote) {
   // Remote settings win; the partner language and layout stay per device.
   const memos = mergeMemos(normalizeMemos(settings.memos), normalizeMemos(remote.memos));
   settings = { ...loadSettings({ getItem: () => JSON.stringify(remote) }), partner: settings.partner, flipTop: settings.flipTop, memos };
+  setVoicePrefs(settings);
   saveLocal(settings);
   renderQuickModels();
 }
@@ -744,12 +783,31 @@ initPhrases({
 });
 $('version-note').textContent = `버전 ${VERSION}`;
 $('refresh-app').addEventListener('click', async () => {
+  $('refresh-app').disabled = true;
+  $('refresh-app').textContent = '새 버전 받는 중…';
   try {
+    // 1) forget the old app copy, 2) force-download every app file past the browser's HTTP cache, 3) reload
     for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
     for (const k of await caches.keys()) await caches.delete(k);
+    const sw = await (await fetch('sw.js', { cache: 'reload' })).text();
+    const files = ['./', ...[...sw.matchAll(/'([^']+\.(?:js|css|html|webmanifest|png))'/g)].map((m) => m[1])];
+    await Promise.all(files.map((f) => fetch(f, { cache: 'reload' }).catch(() => {})));
   } catch { /* best effort */ }
   location.reload();
 });
+
+/** Tells whether the server has a newer build than the one on screen (shown in settings). */
+async function checkNewVersion() {
+  try {
+    const txt = await (await fetch(`js/version.js?t=${Date.now()}`, { cache: 'reload' })).text();
+    const latest = /VERSION = '([^']+)'/.exec(txt)?.[1];
+    $('version-note').textContent = latest && latest !== VERSION
+      ? `버전 ${VERSION} · 새 버전 ${latest}이 있어요. 아래 "최신 버전으로 새로고침"을 누르세요`
+      : `버전 ${VERSION} (최신)`;
+  } catch {
+    $('version-note').textContent = `버전 ${VERSION} (최신 여부는 인터넷이 되면 확인돼요)`;
+  }
+}
 
 renderControls();
 renderQuickModels();
