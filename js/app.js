@@ -1,0 +1,637 @@
+// UI wiring only. LLM calls live in llm/, rules in core/, browser devices in platform/.
+import { createClient, PROVIDERS } from './llm/adapters.js';
+import { MY_LANGUAGE, PARTNER_LANGUAGES, partnerLanguage } from './core/languages.js';
+import { textRequest, audioRequest, parseAudioTurns, toTurn } from './core/interpreter.js';
+import { isPhotoCommand, photoRequest, speechText } from './core/photo.js';
+import { createSpeechListener } from './platform/speech.js';
+import { createMicListener } from './platform/mic.js';
+import { openCamera, closeCamera, snapFrame } from './platform/camera.js';
+import { createSpeaker } from './platform/tts.js';
+import { loadSettings, saveSettings as saveLocal } from './platform/store.js';
+import { initMenu } from './menu.js';
+import { getSession, login, logout, pullSettings, pushSettings } from './platform/account.js';
+
+const $ = (id) => document.getElementById(id);
+const Recognition = globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition;
+const MAX_TURNS = 100;
+
+let settings = loadSettings();
+let accountOn = false; // true once logged in to the personal server: settings are mirrored there
+
+/** Saves locally and, when logged in, to the server (best effort, latest wins). */
+function saveSettings(value) {
+  const ok = saveLocal(value);
+  if (accountOn) pushSettings(value).catch(() => status('서버에 설정을 저장하지 못했습니다 (이 기기에는 저장됨)', true));
+  return ok;
+}
+let turnSide = 'me';
+let running = false;
+let session = new AbortController();  // aborted on stop
+let audioQueue = Promise.resolve();   // keeps audio turns in spoken order
+let pendingAudio = 0;
+let wakeLock = null;
+let photoJob = null;                  // AbortController of the open photo request
+let lastAnswer = '';
+
+const partner = () => partnerLanguage(settings.partner);
+
+function client() {
+  return createClient({
+    provider: settings.provider,
+    apiKey: settings.keys[settings.provider],
+    model: settings.models[settings.provider],
+  });
+}
+
+function status(message, error = false) {
+  $('status').textContent = message;
+  $('status').classList.toggle('error', error);
+}
+
+function idleStatus() {
+  if (!running) return status('');
+  status(settings.engine === 'audio' ? '듣는 중 · 화자 자동 구분' : `듣는 중 · ${turnSide === 'me' ? '내' : '상대'} 차례`);
+}
+
+// ------------------------------------------------------------ conversation log
+
+function addItem(log) {
+  const li = document.createElement('li');
+  const big = document.createElement('p');
+  const small = document.createElement('p');
+  big.className = 'big';
+  small.className = 'small';
+  li.append(big, small);
+  log.append(li);
+  while (log.children.length > MAX_TURNS) log.firstChild.remove();
+  return li;
+}
+
+function setItem(li, log, speaker, big, small, failed = false) {
+  li.className = `${speaker}${failed ? ' failed' : ''}`;
+  li.children[0].textContent = big;
+  li.children[1].textContent = small;
+  log.scrollTop = log.scrollHeight;
+}
+
+/** Adds one turn to both panes and returns a function that updates it. */
+function addTurn() {
+  const bottom = addItem($('bottom-log'));
+  const top = addItem($('top-log'));
+  let turn = null;
+  const render = () => {
+    setItem(bottom, $('bottom-log'), turn.speaker, turn.ko || '…', turn.other);
+    setItem(top, $('top-log'), turn.speaker, turn.other || '…', turn.ko);
+  };
+  // Tap a turn to correct its translation (and optionally keep it in the glossary).
+  for (const li of [bottom, top]) {
+    li.addEventListener('click', (ev) => {
+      if (!turn?.ko || !turn?.other || li.classList.contains('failed')) return;
+      ev.stopPropagation();
+      const mine = turn.speaker === 'me'; // my words: the translation is the partner-language side
+      const field = mine ? 'other' : 'ko';
+      const original = mine ? turn.ko : turn.other;
+      const fixed = prompt(`번역 수정\n원문: ${original}\n(그대로 두거나 취소하면 바뀌지 않습니다)`, turn[field]);
+      if (fixed === null || !fixed.trim() || fixed.trim() === turn[field]) return;
+      turn = { ...turn, [field]: fixed.trim() };
+      render();
+      if (confirm('이 수정을 용어집에 추가할까요?\n다음부터 같은 말이 나오면 이 번역을 씁니다.')) {
+        const line = `${(mine ? turn.ko : turn.other).replace(/=/g, ' ')} = ${fixed.trim().replace(/=/g, ' ')}`;
+        settings = { ...settings, glossary: `${settings.glossary ? `${settings.glossary.trimEnd()}\n` : ''}${line}` };
+        saveSettings(settings);
+        status('용어집에 추가했습니다');
+      }
+    });
+  }
+  return {
+    show(t) {
+      turn = t;
+      render();
+    },
+    fail(speaker, message, original = '') {
+      turn = null;
+      setItem(bottom, $('bottom-log'), speaker, message, original, true);
+      // The other person only needs to see their own words, not our error details.
+      setItem(top, $('top-log'), speaker, '…', speaker === 'partner' ? original : '', true);
+    },
+    remove() { bottom.remove(); top.remove(); },
+  };
+}
+
+async function translateText(text, speaker) {
+  const view = addTurn();
+  view.show(toTurn({ speaker, original: text }));
+  const { signal } = session;
+  const t0 = performance.now();
+  try {
+    const translation = await client().generate({ ...textRequest({ text, speaker, partner: partner(), glossary: settings.glossary }), maxTokens: 500, signal });
+    view.show(toTurn({ speaker, original: text, translation }));
+    console.info(`translate: ${Math.round(performance.now() - t0)}ms`);
+    if (running) idleStatus();
+  } catch (e) {
+    if (e.kind === 'aborted') return view.fail(speaker, '취소됨', text);
+    view.fail(speaker, e.message, text);
+    status(e.message, true);
+  }
+}
+
+const recent = []; // last few turns { speaker, original }: context for the audio mode
+function remember({ speaker, original }) {
+  recent.push({ speaker, original });
+  if (recent.length > 4) recent.shift();
+}
+
+function translateAudio(audio) {
+  const { signal } = session;
+  const language = partner();
+  const view = addTurn();
+  view.show({ speaker: 'me', ko: '', other: '' });
+  pendingAudio++;
+  status('통역 중…');
+  // Requests run in parallel; results are applied in the order they were spoken.
+  const t0 = performance.now();
+  // Context = what was said before this clip (read when the request is built, i.e. in spoken order).
+  const request = client().generate({ ...audioRequest({ partner: language, glossary: settings.glossary, history: recent }), audio, maxTokens: 1200, signal });
+  request.catch(() => {});
+  audioQueue = audioQueue.then(async () => {
+    try {
+      const turns = parseAudioTurns(await request);
+      if (!turns.length) return view.remove();
+      if (turns.length === 1 && turns[0].speaker === 'me' && isPhotoCommand(turns[0].original)) {
+        view.remove();
+        return void openPhoto();
+      }
+      // One clip may hold several quick alternating turns: each gets its own row.
+      turns.forEach((t, i) => {
+        (i === 0 ? view : addTurn()).show(toTurn(t));
+        remember(t);
+      });
+      console.info(`translate(audio): ${Math.round(performance.now() - t0)}ms`);
+    } catch (e) {
+      if (e.kind === 'aborted') return view.remove();
+      if (e.status === 404 && /input audio/i.test(e.message) && speech) {
+        // the model cannot take audio: switch to on-device recognition and keep going
+        view.remove();
+        stopListening();
+        useWebSpeech('이 모델은 음성 입력이 안 돼서 "브라우저 음성 인식"으로 바꿨습니다. 다시 시작합니다');
+        return void startListening();
+      }
+      view.fail('me', e.message);
+      status(e.message, true);
+      if (e.kind === 'config') stopListening(e.message);
+    } finally {
+      if (--pendingAudio === 0 && !$('status').classList.contains('error')) idleStatus();
+    }
+  });
+}
+
+// ------------------------------------------------------------ listening
+
+const speech = Recognition && createSpeechListener({
+  Recognition,
+  getSide: () => ({ speaker: turnSide, lang: turnSide === 'me' ? MY_LANGUAGE.tag : partner().tag }),
+  onInterim(text, side) {
+    // I see what is being heard either way; the partner only sees their own words.
+    $('bottom-interim').textContent = text;
+    $('top-interim').textContent = side.speaker === 'partner' ? text : '';
+  },
+  onFinal(text, side) {
+    if (side.speaker === 'me' && isPhotoCommand(text)) openPhoto();
+    else translateText(text, side.speaker);
+  },
+  onError(message, fatal) {
+    if (fatal) stopListening(message);
+    else status(message, true);
+  },
+});
+
+const mic = createMicListener({
+  onUtterance: translateAudio,
+  onSpeaking(active) { $('bottom-interim').textContent = active ? '듣고 있어요…' : ''; },
+});
+
+const speaker = createSpeaker({
+  onStart() { speech?.pause(); mic.pause(); },
+  onEnd() { speech?.resume(); mic.resume(); },
+});
+
+let engineNotice = '';
+
+function useWebSpeech(notice) {
+  settings.engine = 'webspeech';
+  saveSettings(settings);
+  engineNotice = notice;
+  renderControls();
+}
+
+async function startListening() {
+  let llm;
+  try {
+    if (!settings.keys[settings.provider]) throw new Error(`설정에서 ${PROVIDERS[settings.provider].label} API 키를 입력하세요`);
+    llm = client();
+    if (settings.engine === 'audio' && (await llm.audioSupported()) === false && speech) {
+      // This model cannot hear audio: fall back to on-device recognition instead of failing mid-conversation.
+      useWebSpeech(`${llm.model}은(는) 음성 입력이 안 돼서 '브라우저 음성 인식'으로 바꿨습니다`);
+    }
+    if (settings.engine === 'audio' && !llm.supportsAudio) throw new Error('Claude는 음성 입력이 없습니다. 설정에서 브라우저 음성 인식을 고르세요');
+    if (settings.engine === 'webspeech' && !speech) throw new Error('이 브라우저는 음성 인식을 지원하지 않습니다 (Chrome 권장)');
+  } catch (e) {
+    status(e.message, true);
+    return openSettings(e.message);
+  }
+  running = true;
+  session = new AbortController();
+  renderControls();
+  status('마이크 준비 중…');
+  try {
+    if (settings.engine === 'audio') await mic.start();
+    else speech.start();
+  } catch (e) {
+    return stopListening(e.name === 'NotAllowedError' ? '마이크 권한이 필요합니다' : `마이크를 시작할 수 없습니다: ${e.message}`);
+  }
+  if (!running) return;
+  idleStatus();
+  if (engineNotice) { status(engineNotice); engineNotice = ''; }
+  requestWakeLock();
+}
+
+function stopListening(errorMessage = '') {
+  running = false;
+  speech?.stop();
+  mic.stop();
+  session.abort();
+  wakeLock?.release().catch(() => {});
+  wakeLock = null;
+  $('top-interim').textContent = '';
+  $('bottom-interim').textContent = '';
+  renderControls();
+  status(errorMessage, !!errorMessage);
+}
+
+async function requestWakeLock() {
+  try {
+    wakeLock = await navigator.wakeLock?.request('screen');
+  } catch { /* not available: the screen may dim */ }
+}
+
+// ------------------------------------------------------------ photo
+
+const AUTO_SHOT_SECONDS = 3;
+let countdown = null;
+
+function stopCountdown() {
+  if (countdown) clearInterval(countdown);
+  countdown = null;
+  $('snap').textContent = '촬영';
+}
+
+/** Opens the viewfinder. Nothing is captured until the shutter button (or the voice countdown) fires. */
+async function openPhoto({ question = '', auto = false } = {}) {
+  photoJob?.abort();
+  const job = (photoJob = new AbortController());
+  stopCountdown();
+  speaker.stop();
+  lastAnswer = '';
+  $('speak').hidden = true;
+  $('retake').hidden = true;
+  $('shot').hidden = true;
+  $('viewfinder').hidden = false;
+  $('snap').hidden = false;
+  $('snap').disabled = true;
+  $('question').value = question;
+  $('answer').textContent = '카메라를 켜는 중…';
+  if (!$('photo-view').open) $('photo-view').showModal();
+  try {
+    await openCamera($('viewfinder'));
+    if (job.signal.aborted) return closeCamera($('viewfinder'));
+    $('snap').disabled = false;
+    $('answer').textContent = '대상을 화면에 맞추고 질문을 적거나 말하기로 말한 뒤 촬영을 누르세요';
+    if (auto) {
+      let left = AUTO_SHOT_SECONDS;
+      $('snap').textContent = `${left}초 뒤 촬영 (누르면 지금)`;
+      countdown = setInterval(() => {
+        left--;
+        if (left <= 0) shoot();
+        else $('snap').textContent = `${left}초 뒤 촬영 (누르면 지금)`;
+      }, 1000);
+    }
+  } catch (e) {
+    if (job.signal.aborted) return;
+    $('viewfinder').hidden = true;
+    $('answer').textContent = e.name === 'NotAllowedError' ? '카메라 권한이 필요합니다' : e.message;
+  }
+}
+
+async function shoot() {
+  if ($('snap').disabled || $('snap').hidden) return;
+  stopCountdown();
+  const job = photoJob;
+  const question = $('question').value;
+  const t0 = performance.now();
+  try {
+    const frame = snapFrame($('viewfinder'));
+    closeCamera($('viewfinder'));
+    $('viewfinder').hidden = true;
+    $('shot').src = frame.dataUrl;
+    $('shot').hidden = false;
+    $('snap').hidden = true;
+    $('retake').hidden = false;
+    $('answer').textContent = '분석 중…';
+    const image = { mimeType: frame.mimeType, data: frame.data };
+    const t1 = performance.now();
+    const answer = await client().generate({ ...photoRequest(question), image, maxTokens: 700, signal: job.signal });
+    if (job.signal.aborted) return;
+    const seconds = ((performance.now() - t1) / 1000).toFixed(1);
+    console.info(`photo: capture ${Math.round(t1 - t0)}ms, llm ${Math.round(performance.now() - t1)}ms`);
+    lastAnswer = answer;
+    $('answer').textContent = `${answer}\n(분석 ${seconds}초)`;
+    $('speak').hidden = !(settings.tts && speaker.available);
+    if (settings.tts) speaker.speak(speechText(answer));
+  } catch (e) {
+    if (job.signal.aborted) return;
+    $('answer').textContent = e.message;
+    $('retake').hidden = false;
+  }
+}
+
+function retake() {
+  openPhoto({ question: $('question').value });
+}
+
+function askByVoice() {
+  if (!Recognition) return void ($('answer').textContent = '이 브라우저는 음성 인식을 지원하지 않습니다');
+  stopCountdown();
+  const rec = new Recognition();
+  rec.lang = MY_LANGUAGE.tag;
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+  speech?.pause();
+  $('ask-mic').disabled = true;
+  $('ask-mic').textContent = '듣는 중';
+  rec.onresult = (ev) => { $('question').value = ev.results[0][0].transcript.trim(); };
+  rec.onerror = () => { $('answer').textContent = '음성을 인식하지 못했습니다. 다시 눌러 말하거나 글자로 적으세요'; };
+  rec.onend = () => {
+    $('ask-mic').disabled = false;
+    $('ask-mic').textContent = '말하기';
+    speech?.resume();
+  };
+  rec.start();
+}
+
+function closePhoto() {
+  photoJob?.abort();
+  stopCountdown();
+  closeCamera($('viewfinder'));
+  speaker.stop();
+  if ($('photo-view').open) $('photo-view').close();
+}
+
+// ------------------------------------------------------------ settings
+
+let draft; // settings being edited in the dialog
+
+function showProviderFields() {
+  const p = draft.provider;
+  $('key').value = draft.keys[p] ?? '';
+  $('model').value = draft.models[p] ?? PROVIDERS[p].defaultModel;
+  $('model-list').replaceChildren();
+  $('model-pick').hidden = true;
+  $('settings-status').textContent = p === 'claude' ? 'Claude는 "LLM 음성" 방식을 지원하지 않습니다.' : '';
+}
+
+function keepProviderFields() {
+  draft.keys[draft.provider] = $('key').value.trim();
+  draft.models[draft.provider] = $('model').value.trim();
+}
+
+function openSettings(message = '') {
+  draft = structuredClone(settings);
+  draft.favorites ??= [];
+  $('provider').value = draft.provider;
+  $('engine').value = draft.engine;
+  $('tts').checked = draft.tts;
+  $('glossary').value = draft.glossary ?? '';
+  showProviderFields();
+  renderFavList();
+  if (message) $('settings-status').textContent = message;
+  if (!$('settings').open) $('settings').showModal();
+}
+
+async function loadModels() {
+  keepProviderFields();
+  const provider = draft.provider;
+  $('settings-status').textContent = '불러오는 중…';
+  try {
+    const ids = await createClient({ provider, apiKey: draft.keys[provider], model: draft.models[provider] }).listModels();
+    if (draft.provider !== provider) return;
+    const option = (value, label = value) => new Option(label, value);
+    $('model-list').replaceChildren(...ids.map((id) => option(id)));
+    $('model-pick').replaceChildren(option('', `모델 ${ids.length}개 — 선택`), ...ids.map((id) => option(id)));
+    $('model-pick').hidden = ids.length === 0;
+    $('settings-status').textContent = `모델 ${ids.length}개`;
+  } catch (e) {
+    $('settings-status').textContent = e.message;
+  }
+}
+
+function saveDialog() {
+  keepProviderFields();
+  draft.engine = $('engine').value;
+  draft.glossary = $('glossary').value;
+  draft.tts = $('tts').checked;
+  if (running) stopListening();
+  settings = { ...draft, partner: settings.partner, flipTop: settings.flipTop };
+  renderControls();
+  renderQuickModels();
+  if (!saveSettings(settings)) status('브라우저가 저장을 막았습니다. 이번 화면에서만 적용됩니다', true);
+  else status('저장했습니다');
+  $('settings').close();
+}
+
+// ------------------------------------------------------------ controls
+
+function renderControls() {
+  $('start').textContent = running ? '통역 중지' : '통역 시작';
+  $('start').classList.toggle('on', running);
+  const manual = settings.engine === 'webspeech';
+  $('turn').hidden = !manual;
+  $('turn').textContent = turnSide === 'me' ? '내 차례' : '상대 차례';
+  $('turn').className = `chip ${turnSide}`;
+  $('top').classList.toggle('flipped', settings.flipTop);
+  $('flip').setAttribute('aria-pressed', String(settings.flipTop));
+  $('top-log').dataset.placeholder = partner().waiting;
+  $('bottom-log').dataset.placeholder = '통역 시작을 누르면 여기에 번역이 나옵니다';
+  $('top-log').lang = partner().tag;
+}
+
+function setTurn(side) {
+  if (turnSide === side) return;
+  turnSide = side;
+  renderControls();
+  speech?.refresh();
+  idleStatus();
+}
+
+$('partner').replaceChildren(...PARTNER_LANGUAGES.map((l) => new Option(`${l.label} · ${l.native}`, l.tag)));
+$('partner').value = partner().tag;
+$('provider').replaceChildren(...Object.entries(PROVIDERS).map(([id, p]) => new Option(p.label, id)));
+
+$('partner').addEventListener('change', () => {
+  settings.partner = $('partner').value;
+  saveSettings(settings);
+  renderControls();
+  speech?.refresh();
+});
+$('start').addEventListener('click', () => (running ? stopListening() : startListening()));
+$('turn').addEventListener('click', () => setTurn(turnSide === 'me' ? 'partner' : 'me'));
+// Tapping a pane also hands the turn to the person looking at it.
+$('top').addEventListener('click', () => { if (running && settings.engine === 'webspeech') setTurn('partner'); });
+$('bottom').addEventListener('click', () => { if (running && settings.engine === 'webspeech') setTurn('me'); });
+$('flip').addEventListener('click', () => {
+  settings.flipTop = !settings.flipTop;
+  saveSettings(settings);
+  renderControls();
+});
+initMenu({ getClient: client });
+$('photo').addEventListener('click', () => openPhoto());
+$('snap').addEventListener('click', shoot);
+$('retake').addEventListener('click', retake);
+$('ask-mic').addEventListener('click', askByVoice);
+$('question').addEventListener('input', stopCountdown);
+$('question').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') shoot(); });
+$('speak').addEventListener('click', () => speaker.speak(speechText(lastAnswer)));
+$('photo-close').addEventListener('click', closePhoto);
+$('photo-view').addEventListener('cancel', closePhoto);
+$('settings-open').addEventListener('click', () => openSettings());
+$('provider').addEventListener('change', () => {
+  keepProviderFields();
+  draft.provider = $('provider').value;
+  showProviderFields();
+});
+$('load-models').addEventListener('click', loadModels);
+$('model-pick').addEventListener('change', () => { if ($('model-pick').value) $('model').value = $('model-pick').value; });
+$('settings-save').addEventListener('click', saveDialog);
+$('settings-cancel').addEventListener('click', () => $('settings').close());
+$('clear-keys').addEventListener('click', () => {
+  if (running) stopListening();
+  settings.keys = {};
+  draft.keys = {};
+  saveSettings(settings);
+  $('key').value = '';
+  $('settings-status').textContent = '저장한 키를 삭제했습니다';
+});
+
+// Android drops the mic in the background; say so instead of silently looking alive.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && running) stopListening('화면을 벗어나 통역을 중지했습니다');
+});
+
+// ------------------------------------------------------------ quick model switch
+
+const favId = (provider, model) => `${provider}|${model}`;
+const currentModel = () => settings.models[settings.provider] || PROVIDERS[settings.provider].defaultModel;
+
+function renderQuickModels() {
+  const sel = $('quick-model');
+  const current = favId(settings.provider, currentModel());
+  const ids = [...new Set([current, ...settings.favorites])];
+  sel.replaceChildren(...ids.map((id) => {
+    const [provider, ...rest] = id.split('|');
+    const o = document.createElement('option');
+    o.value = id;
+    o.textContent = `${PROVIDERS[provider]?.label ?? provider} · ${rest.join('|')}`;
+    return o;
+  }));
+  sel.value = current;
+}
+
+$('quick-model').addEventListener('change', () => {
+  const [provider, ...rest] = $('quick-model').value.split('|');
+  if (!PROVIDERS[provider]) return;
+  settings.provider = provider;
+  settings.models[provider] = rest.join('|');
+  saveSettings(settings);
+  renderControls();
+  status(settings.keys[provider] ? `모델 변경: ${$('quick-model').selectedOptions[0].textContent}` : `${PROVIDERS[provider].label} API 키가 없습니다. ⚙ 설정에서 입력하세요`, !settings.keys[provider]);
+});
+
+function renderFavList() {
+  $('fav-list').textContent = draft.favorites.length ? `즐겨찾기: ${draft.favorites.map((f) => f.replace('|', ' · ')).join(', ')}` : '즐겨찾기가 없습니다. 모델을 정하고 ★로 추가하면 메인 화면에서 바로 바꿀 수 있습니다.';
+}
+
+$('fav-add').addEventListener('click', () => {
+  keepProviderFields();
+  const id = favId(draft.provider, draft.models[draft.provider] || PROVIDERS[draft.provider].defaultModel);
+  if (!draft.favorites.includes(id)) draft.favorites.push(id);
+  renderFavList();
+});
+$('fav-del').addEventListener('click', () => {
+  keepProviderFields();
+  const id = favId(draft.provider, draft.models[draft.provider] || PROVIDERS[draft.provider].defaultModel);
+  draft.favorites = draft.favorites.filter((f) => f !== id);
+  renderFavList();
+});
+
+// ------------------------------------------------------------ account
+
+function askLogin({ configured }) {
+  return new Promise((resolve) => {
+    const dlg = $('login');
+    $('login-title').textContent = configured ? '로그인' : '계정 만들기';
+    $('login-note').textContent = configured ? '' : '처음 한 번만: 사용할 아이디와 비밀번호(8자 이상)를 정하세요. 이 PC에 저장되고 다른 기기에서도 같은 설정을 씁니다.';
+    $('login-go').textContent = configured ? '로그인' : '계정 만들기';
+    $('login-pass').autocomplete = configured ? 'current-password' : 'new-password';
+    $('login-error').textContent = '';
+    dlg.addEventListener('cancel', (ev) => ev.preventDefault());
+    $('login-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      $('login-go').disabled = true;
+      try {
+        await login($('login-user').value.trim(), $('login-pass').value, { register: !configured });
+        $('login-pass').value = '';
+        dlg.close();
+        resolve();
+      } catch (e) {
+        $('login-error').textContent = e.message;
+      } finally {
+        $('login-go').disabled = false;
+      }
+    };
+    dlg.showModal();
+  });
+}
+
+async function syncAccount() {
+  const session = await getSession();
+  if (!session.available) return;
+  if (!session.loggedIn) await askLogin(session);
+  accountOn = true;
+  try {
+    const remote = await pullSettings();
+    if (remote) {
+      // Server settings win; the partner language and layout stay per device.
+      settings = { ...loadSettings({ getItem: () => JSON.stringify(remote) }), partner: settings.partner, flipTop: settings.flipTop };
+      saveLocal(settings);
+      renderQuickModels();
+    } else {
+      await pushSettings(settings); // first login: upload what this device already has
+    }
+  } catch { /* keep local settings */ }
+  $('logout').hidden = false;
+  $('account-note').hidden = false;
+  $('account-note').textContent = '로그인됨: 설정과 API 키가 이 PC 서버에 저장되어 다른 기기에서도 같이 씁니다.';
+}
+
+$('logout').addEventListener('click', async () => {
+  await logout();
+  location.reload();
+});
+
+renderControls();
+renderQuickModels();
+await syncAccount();
+renderControls();
+renderQuickModels();
+if (!settings.keys[settings.provider]) status('⚙ 설정에서 API 키를 먼저 입력하세요');
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

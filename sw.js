@@ -1,0 +1,38 @@
+// App-shell cache: network first (so updates arrive), cache when offline.
+// API requests are cross-origin and never touched.
+const CACHE = 'travellens-v14';
+const SHELL = [
+  './', 'index.html', 'css/app.css', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
+  'js/app.js', 'js/llm/adapters.js',
+  'js/core/languages.js', 'js/core/interpreter.js', 'js/core/photo.js', 'js/core/menu.js', 'js/menu.js', 'js/core/audio.js',
+  'js/platform/speech.js', 'js/platform/mic.js', 'js/platform/mic-worklet.js', 'js/platform/camera.js',
+  'js/platform/tts.js', 'js/platform/store.js', 'js/platform/account.js',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim()),
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
+  event.respondWith(
+    fetch(request)
+      .then((response) => {
+        if (response.ok) {
+          const copy = response.clone();
+          event.waitUntil(caches.open(CACHE).then((c) => c.put(request, copy)));
+        }
+        return response;
+      })
+      .catch(async () => (await caches.match(request)) ?? Response.error()),
+  );
+});
