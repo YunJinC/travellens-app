@@ -271,3 +271,9 @@ dialog.phrase-show .note { color: #888; }
 #type-form { min-width: 0; }
 #type-form .pill { padding: 0 12px; white-space: nowrap; }
 .memo .chips { flex-wrap: wrap; overflow: visible; }
+#memo-fields { display: grid; gap: 8px; }
+.memo-field { display: grid; gap: 4px; font-size: .82rem; color: var(--dim); }
+.memo-field textarea { width: 100%; box-sizing: border-box; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); font: 1rem/1.4 inherit; resize: vertical; }
+.chip.empty { opacity: .35; }
+.memo .chips { gap: 6px; align-items: center; }
+.memo .chip { min-height: 0; height: auto; padding: 6px 12px; flex: none; }

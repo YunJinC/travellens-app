@@ -85,11 +85,26 @@
       <input id="phrase-search" type="search" placeholder="검색 (한글 또는 중국어)" autocomplete="off">
       <section id="memo-box" aria-label="내 메모">
         <h3 class="phrase-group">내 메모 (호텔·주소·약 이름 등)</h3>
-        <textarea id="memo-text" rows="2" maxlength="2000" placeholder="적어 두면 언어를 바꿔 보여 줄 수 있어요"></textarea>
-        <button id="memo-add" type="button" class="pill">메모 추가</button>
+        <button id="memo-new" type="button" class="pill">+ 새 메모</button>
         <div id="memo-list"></div>
       </section>
       <div id="phrase-list"></div>
+    </div>
+  </dialog>
+  <dialog id="memo-edit" class="sheet" aria-label="메모 편집">
+    <header class="sheet-head">
+      <h2>메모</h2>
+      <button id="memo-cancel" type="button" class="close">취소</button>
+    </header>
+    <div class="phrase-body">
+      <p class="note">언어마다 직접 적어 저장해요. 저장할 때 AI는 쓰지 않아요. 비워 둔 칸은 아래 버튼으로 한 번에 채울 수 있고, 채운 뒤에도 고칠 수 있어요.</p>
+      <div id="memo-fields"></div>
+      <p id="memo-edit-error" class="note error" role="alert"></p>
+      <div class="memo-actions">
+        <button id="memo-save" type="button" class="pill">저장</button>
+        <button id="memo-fill" type="button" class="pill quiet">빈 칸을 AI로 채우기</button>
+        <button id="memo-delete" type="button" class="pill quiet" hidden>이 메모 삭제</button>
+      </div>
     </div>
   </dialog>
   <dialog id="phrase-show" class="phrase-show" aria-label="상대에게 보여주기">
