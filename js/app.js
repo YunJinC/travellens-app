@@ -88,6 +88,36 @@ function setItem(li, log, speaker, big, small, failed = false) {
   log.scrollTop = log.scrollHeight;
 }
 
+/**
+ * Dialog to correct a turn: both the Korean side and the partner side are editable
+ * (fix a misheard original, or fix the translation). Correcting the translation can be kept in the glossary.
+ */
+function editTurn(turn, mine, done) {
+  $('turn-ko').value = turn.ko;
+  $('turn-other').value = turn.other;
+  $('turn-ko-label').textContent = `한국어${mine ? ' (내가 한 말)' : ' (번역)'}`;
+  $('turn-other-label').textContent = `${partner().label}${mine ? ' (번역)' : ' (상대가 한 말)'}`;
+  $('turn-edit').dataset.mine = mine ? '1' : '';
+  $('turn-edit').returnValue = '';
+  const dlg = $('turn-edit');
+  dlg.onclose = () => {
+    if (dlg.returnValue !== 'save') return;
+    const ko = $('turn-ko').value.trim();
+    const other = $('turn-other').value.trim();
+    if (!ko || !other || (ko === turn.ko && other === turn.other)) return;
+    const changedTranslation = (mine ? other !== turn.other : ko !== turn.ko);
+    const changedOriginal = (mine ? ko !== turn.ko : other !== turn.other);
+    let line = '';
+    // keep as a glossary line only when just the translation was corrected (an original that was misheard is not a term)
+    if (changedTranslation && !changedOriginal && confirm('이 수정을 용어집에 추가할까요?\n다음부터 같은 말이 나오면 이 번역을 씁니다.')) {
+      const from = mine ? turn.ko : turn.other;
+      line = `${from.replace(/=/g, ' ')} = ${(mine ? other : ko).replace(/=/g, ' ')}`;
+    }
+    done({ ...turn, ko, other }, line);
+  };
+  dlg.showModal();
+}
+
 /** Adds one turn to both panes and returns a function that updates it. */
 function addTurn() {
   const bottom = addItem($('bottom-log'));
@@ -103,18 +133,15 @@ function addTurn() {
       if (!turn?.ko || !turn?.other || li.classList.contains('failed')) return;
       ev.stopPropagation();
       const mine = turn.speaker === 'me'; // my words: the translation is the partner-language side
-      const field = mine ? 'other' : 'ko';
-      const original = mine ? turn.ko : turn.other;
-      const fixed = prompt(`번역 수정\n원문: ${original}\n(그대로 두거나 취소하면 바뀌지 않습니다)`, turn[field]);
-      if (fixed === null || !fixed.trim() || fixed.trim() === turn[field]) return;
-      turn = { ...turn, [field]: fixed.trim() };
-      render();
-      if (confirm('이 수정을 용어집에 추가할까요?\n다음부터 같은 말이 나오면 이 번역을 씁니다.')) {
-        const line = `${(mine ? turn.ko : turn.other).replace(/=/g, ' ')} = ${fixed.trim().replace(/=/g, ' ')}`;
-        settings = { ...settings, glossary: `${settings.glossary ? `${settings.glossary.trimEnd()}\n` : ''}${line}` };
-        saveSettings(settings);
-        status('용어집에 추가했습니다');
-      }
+      editTurn(turn, mine, (next, glossaryLine) => {
+        turn = next;
+        render();
+        if (glossaryLine) {
+          settings = { ...settings, glossary: `${settings.glossary ? `${settings.glossary.trimEnd()}\n` : ''}${glossaryLine}` };
+          saveSettings(settings);
+          status('용어집에 추가했습니다');
+        }
+      });
     });
   }
   return {

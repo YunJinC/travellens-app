@@ -277,3 +277,5 @@ dialog.phrase-show .note { color: #888; }
 .chip.empty { opacity: .35; }
 .memo .chips { gap: 6px; align-items: center; }
 .memo .chip { min-height: 0; height: auto; padding: 6px 12px; flex: none; }
+.turn-edit { display: grid; gap: 10px; padding: 16px; }
+.turn-edit h2 { margin: 0; font-size: 1.1rem; }

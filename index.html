@@ -91,6 +91,18 @@
       <div id="phrase-list"></div>
     </div>
   </dialog>
+  <dialog id="turn-edit" class="sheet" aria-label="통역 수정">
+    <form method="dialog" class="turn-edit">
+      <h2>통역 수정</h2>
+      <label class="memo-field"><span id="turn-ko-label">한국어</span><textarea id="turn-ko" rows="3"></textarea></label>
+      <label class="memo-field"><span id="turn-other-label">상대어</span><textarea id="turn-other" rows="3"></textarea></label>
+      <p class="note">양쪽 모두 고칠 수 있어요. 번역만 고치면 용어집에 넣을지 물어봐요.</p>
+      <div class="memo-actions">
+        <button value="save" class="pill">수정</button>
+        <button value="cancel" class="pill quiet" formnovalidate>취소</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="memo-edit" class="sheet" aria-label="메모 편집">
     <header class="sheet-head">
       <h2>메모</h2>
