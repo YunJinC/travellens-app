@@ -50,7 +50,7 @@ export function initMenu({ getClient }) {
     $('menu-snap').disabled = !cameraOn || full;
     $('menu-album').disabled = full;
     $('menu-make').disabled = photos.length === 0;
-    $('menu-make').textContent = photos.length ? `한글 메뉴판 만들기 · ${photos.length}장` : '한글 메뉴판 만들기';
+    $('menu-make').textContent = photos.length ? `한글 메뉴판 만들기 · ${photos.length}장 (${(photos.reduce((n, p) => n + p.data.length * 0.75, 0) / 1048576).toFixed(1)}MB)` : '한글 메뉴판 만들기';
     if (cameraOn) hint(photos.length ? '' : '메뉴판을 한 면씩 찍어 주세요. 여러 장 가능');
     $('menu-thumbs').replaceChildren(...photos.map((p, i) => {
       const li = el('li', 'thumb');

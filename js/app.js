@@ -9,6 +9,8 @@ import { openCamera, closeCamera, snapFrame } from './platform/camera.js';
 import { createSpeaker } from './platform/tts.js';
 import { loadSettings, saveSettings as saveLocal } from './platform/store.js';
 import { initMenu } from './menu.js';
+import { initPhrases } from './phrases.js';
+import { VERSION } from './version.js';
 import { getSession, login, logout, pullSettings, pushSettings } from './platform/account.js';
 import { createCloud } from './platform/cloud.js';
 
@@ -662,6 +664,16 @@ async function syncAccount() {
 $('logout').addEventListener('click', async () => {
   if (cloud) await cloud.signOut(); else await logout();
   try { sessionStorage.removeItem('travellens.cloud.skip'); } catch { /* ignore */ }
+  location.reload();
+});
+
+initPhrases();
+$('version-note').textContent = `버전 ${VERSION}`;
+$('refresh-app').addEventListener('click', async () => {
+  try {
+    for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
+    for (const k of await caches.keys()) await caches.delete(k);
+  } catch { /* best effort */ }
   location.reload();
 });
 
