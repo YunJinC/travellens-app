@@ -85,7 +85,10 @@
       <input id="phrase-search" type="search" placeholder="검색 (한글 또는 중국어)" autocomplete="off">
       <section id="memo-box" aria-label="내 메모">
         <h3 class="phrase-group">내 메모 (호텔·주소·약 이름 등)</h3>
-        <button id="memo-new" type="button" class="pill">+ 새 메모</button>
+        <div class="controls">
+          <label class="pill lang grow"><span>보기 언어</span><select id="memo-lang" aria-label="메모 보기 언어"></select></label>
+          <button id="memo-new" type="button" class="pill">+ 새 메모</button>
+        </div>
         <div id="memo-list"></div>
       </section>
       <div id="phrase-list"></div>

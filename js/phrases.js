@@ -16,36 +16,43 @@ export function initPhrases({ getMemos, saveMemos, getClient, sfx = () => true }
   };
 
   const speaker = createSpeaker({ onStart() {}, onEnd() {} });
-  const view = new Map(); // memo id -> language tag being shown
-  let editing = null;     // { id|null, tr } while the editor is open
+  const LANG_KEY = 'travellens.memo.lang';
+  let memoLang = (() => { try { return localStorage.getItem(LANG_KEY); } catch { return null; } })();
+  if (!MEMO_LANGUAGES.some((l) => l.tag === memoLang)) memoLang = 'zh-CN';
+  let editing = null;     // { id|null } while the editor is open
 
   const memos = () => normalizeMemos(getMemos());
   const persist = (list) => { saveMemos(list); renderMemos(); };
-  const langLabel = (tag) => MEMO_LANGUAGES.find((l) => l.tag === tag)?.label ?? tag;
 
+  $('memo-lang').replaceChildren(...MEMO_LANGUAGES.map((l) => new Option(`${l.label} · ${l.native}`, l.tag)));
+  $('memo-lang').value = memoLang;
+  $('memo-lang').addEventListener('change', () => {
+    memoLang = $('memo-lang').value;
+    try { localStorage.setItem(LANG_KEY, memoLang); } catch { /* storage blocked */ }
+    renderMemos();
+  });
+
+  /** Every memo in the same look as the phrase list: Korean small on top, the chosen language big below. */
   function renderMemos() {
     const box = $('memo-list');
     const q = $('phrase-search').value;
     box.replaceChildren();
+    const lang = MEMO_LANGUAGES.find((l) => l.tag === memoLang);
     for (const memo of memos().filter((m) => matchesMemo(m, q))) {
-      const tag = memo.tr[view.get(memo.id)] ? view.get(memo.id) : (memo.tr[MY_LANGUAGE.tag] ? MY_LANGUAGE.tag : Object.keys(memo.tr)[0]);
-      const text = memo.tr[tag];
+      const ko = memo.tr[MY_LANGUAGE.tag] ?? '';
+      const text = memo.tr[memoLang];
       const card = el('div', 'memo');
-      card.append(el('p', 'memo-text', text));
-      const chips = el('div', 'chips');
-      for (const l of MEMO_LANGUAGES) {
-        const has = !!memo.tr[l.tag];
-        const chip = el('button', `chip${l.tag === tag ? ' current' : ''}${has ? '' : ' empty'}`, l.label);
-        chip.type = 'button';
-        chip.disabled = !has;
-        chip.addEventListener('click', () => { view.set(memo.id, l.tag); renderMemos(); });
-        chips.append(chip);
-      }
-      card.append(chips);
+      const main = el('button', 'phrase');
+      main.type = 'button';
+      const small = memoLang === MY_LANGUAGE.tag ? '' : ko;
+      main.append(el('span', 'phrase-ko', small || (text ? '' : '한국어 없음')));
+      main.append(el('span', `phrase-zh${text ? '' : ' missing'}`, text || `${lang.label} 번역이 없어요 · 편집에서 적거나 AI로 채우세요`));
+      if (!small) main.firstChild.hidden = true;
+      main.addEventListener('click', () => text && show(text, small));
+      card.append(main);
       const acts = el('div', 'memo-actions');
       const mk = (label, cls, fn) => { const b = el('button', cls, label); b.type = 'button'; b.addEventListener('click', fn); acts.append(b); };
-      mk('크게 보기', 'pill', () => show(text, tag === MY_LANGUAGE.tag ? '' : (memo.tr[MY_LANGUAGE.tag] ?? '')));
-      mk('🔊 읽기', 'pill', () => speaker.speak(text, tag));
+      mk('🔊 읽기', 'pill', () => text && speaker.speak(text, memoLang));
       mk('편집', 'pill', () => openEditor(memo));
       mk('삭제', 'pill quiet', () => { if (confirm('이 메모를 지울까요?')) { persist(removeMemo(memos(), memo.id)); playSfx('delete', sfx()); } });
       card.append(acts);

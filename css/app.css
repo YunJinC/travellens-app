@@ -279,3 +279,9 @@ dialog.phrase-show .note { color: #888; }
 .memo .chip { min-height: 0; height: auto; padding: 6px 12px; flex: none; }
 .turn-edit { display: grid; gap: 10px; padding: 16px; }
 .turn-edit h2 { margin: 0; font-size: 1.1rem; }
+.memo { padding: 0; background: none; gap: 6px; }
+.memo .phrase { margin: 0; }
+.memo .phrase-zh.missing { font-size: .95rem; font-weight: 500; color: var(--dim); }
+.memo .memo-actions { padding: 0 4px; }
+.memo .memo-actions .pill { min-height: 36px; padding: 0 14px; font-size: .85rem; }
+#memo-box .pill.lang { display: flex; flex-direction: row; align-items: center; justify-content: space-between; }

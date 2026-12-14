@@ -1,6 +1,6 @@
 // App-shell cache: network first (so updates arrive), cache when offline.
 // API requests are cross-origin and never touched.
-const CACHE = 'travellens-v21';
+const CACHE = 'travellens-v22';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
   'js/app.js', 'js/llm/adapters.js',
