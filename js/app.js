@@ -12,6 +12,7 @@ import { loadSettings, saveSettings as saveLocal } from './platform/store.js';
 import { initMenu } from './menu.js';
 import { initPhrases } from './phrases.js';
 import { VERSION } from './version.js';
+import { applyMigrations } from './core/migrations.js';
 import { createFailoverClient } from './llm/failover.js';
 import { normalizeMemos, mergeMemos } from './core/memos.js';
 import { getSession, login, logout, pullSettings, pushSettings } from './platform/account.js';
@@ -21,7 +22,8 @@ const $ = (id) => document.getElementById(id);
 const Recognition = globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition;
 const MAX_TURNS = 100;
 
-let settings = loadSettings();
+let settings = applyMigrations(loadSettings());
+saveLocal(settings);
 let accountOn = false; // true once logged in (cloud or personal server): settings are mirrored there
 const cloudOff = (() => { try { return localStorage.getItem('travellens.cloud.off') === '1'; } catch { return false; } })();
 const cloud = cloudOff ? null : createCloud();
@@ -729,7 +731,7 @@ function askLogin({ configured }) {
 function applyRemote(remote) {
   // Remote settings win; the partner language and layout stay per device.
   const memos = mergeMemos(normalizeMemos(settings.memos), normalizeMemos(remote.memos));
-  settings = { ...loadSettings({ getItem: () => JSON.stringify(remote) }), partner: settings.partner, flipTop: settings.flipTop, memos };
+  settings = applyMigrations({ ...loadSettings({ getItem: () => JSON.stringify(remote) }), partner: settings.partner, flipTop: settings.flipTop, memos });
   setVoicePrefs(settings);
   saveLocal(settings);
   renderQuickModels();
