@@ -11,6 +11,8 @@ import { loadSettings, saveSettings as saveLocal } from './platform/store.js';
 import { initMenu } from './menu.js';
 import { initPhrases } from './phrases.js';
 import { VERSION } from './version.js';
+import { createFailoverClient } from './llm/failover.js';
+import { normalizeMemos, mergeMemos } from './core/memos.js';
 import { getSession, login, logout, pullSettings, pushSettings } from './platform/account.js';
 import { createCloud } from './platform/cloud.js';
 
@@ -40,11 +42,18 @@ let lastAnswer = '';
 
 const partner = () => partnerLanguage(settings.partner);
 
+const failState = {}; // remembers which fallback service worked, so later calls skip the one that is down
+
+/** The chosen AI service first, then any other service that has an API key (automatic switch when one cannot be reached). */
 function client() {
-  return createClient({
-    provider: settings.provider,
-    apiKey: settings.keys[settings.provider],
-    model: settings.models[settings.provider],
+  const order = [settings.provider, ...Object.keys(PROVIDERS).filter((p) => p !== settings.provider)];
+  const candidates = order
+    .filter((p, i) => i === 0 || settings.keys[p])
+    .map((p) => createClient({ provider: p, apiKey: settings.keys[p], model: settings.models[p] }));
+  return createFailoverClient({
+    candidates,
+    state: failState,
+    onSwitch: (c) => status(`${PROVIDERS[settings.provider].label}에 연결되지 않아 ${PROVIDERS[c.provider].label}(으)로 바꿨습니다`),
   });
 }
 
@@ -139,6 +148,17 @@ async function translateText(text, speaker) {
     status(e.message, true);
   }
 }
+
+function typed(speaker) {
+  const input = $('type-text');
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = '';
+  if (!running) session = new AbortController(); // the previous stop aborted the old one
+  void translateText(text, speaker);
+}
+$('type-form').addEventListener('submit', (ev) => { ev.preventDefault(); typed('me'); });
+$('type-partner').addEventListener('click', () => typed('partner'));
 
 const recent = []; // last few turns { speaker, original }: context for the audio mode
 function remember({ speaker, original }) {
@@ -415,6 +435,7 @@ function openSettings(message = '') {
   $('provider').value = draft.provider;
   $('engine').value = draft.engine;
   $('tts').checked = draft.tts;
+  $('sfx').checked = draft.sfx !== false;
   $('glossary').value = draft.glossary ?? '';
   showProviderFields();
   renderFavList();
@@ -444,6 +465,7 @@ function saveDialog() {
   draft.engine = $('engine').value;
   draft.glossary = $('glossary').value;
   draft.tts = $('tts').checked;
+  draft.sfx = $('sfx').checked;
   if (running) stopListening();
   settings = { ...draft, partner: settings.partner, flipTop: settings.flipTop };
   renderControls();
@@ -622,7 +644,8 @@ function askLogin({ configured }) {
 
 function applyRemote(remote) {
   // Remote settings win; the partner language and layout stay per device.
-  settings = { ...loadSettings({ getItem: () => JSON.stringify(remote) }), partner: settings.partner, flipTop: settings.flipTop };
+  const memos = mergeMemos(normalizeMemos(settings.memos), normalizeMemos(remote.memos));
+  settings = { ...loadSettings({ getItem: () => JSON.stringify(remote) }), partner: settings.partner, flipTop: settings.flipTop, memos };
   saveLocal(settings);
   renderQuickModels();
 }
@@ -667,7 +690,12 @@ $('logout').addEventListener('click', async () => {
   location.reload();
 });
 
-initPhrases();
+initPhrases({
+  getMemos: () => settings.memos ?? [],
+  saveMemos: (memos) => { settings = { ...settings, memos }; saveSettings(settings); },
+  getClient: client,
+  sfx: () => settings.sfx !== false,
+});
 $('version-note').textContent = `버전 ${VERSION}`;
 $('refresh-app').addEventListener('click', async () => {
   try {

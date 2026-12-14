@@ -254,3 +254,20 @@ dialog.phrase-show[open] { display: flex; flex-direction: column; justify-conten
 #phrase-big { margin: 0; font-size: clamp(2.2rem, 12vw, 4.4rem); font-weight: 800; line-height: 1.25; word-break: keep-all; }
 #phrase-big-ko { margin: 0; font-size: 1rem; color: #666; }
 dialog.phrase-show .note { color: #888; }
+
+/* ------------------------------------------------------------ typed interpreting + memos */
+#type-text { flex: 1; min-width: 0; min-height: 42px; box-sizing: border-box; padding: 0 14px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); font: inherit; }
+#type-form .pill { flex: none; }
+#memo-box { display: grid; gap: 8px; }
+#memo-box textarea { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); font: inherit; resize: vertical; }
+#memo-box > .pill { justify-self: start; }
+#memo-list { display: grid; gap: 10px; }
+.memo { display: grid; gap: 8px; padding: 12px; border-radius: 16px; background: var(--surface-2); }
+.memo-text { margin: 0; font-size: 1.15rem; font-weight: 600; white-space: pre-wrap; word-break: break-word; }
+.memo-text.loading { color: var(--dim); font-weight: 400; }
+.chip.done:not(.current) { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.chip.current { background: var(--accent); color: #fff; }
+.memo-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+#type-form { min-width: 0; }
+#type-form .pill { padding: 0 12px; white-space: nowrap; }
+.memo .chips { flex-wrap: wrap; overflow: visible; }
