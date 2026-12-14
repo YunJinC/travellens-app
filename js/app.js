@@ -104,16 +104,20 @@ function editTurn(turn, mine, done) {
     if (dlg.returnValue !== 'save') return;
     const ko = $('turn-ko').value.trim();
     const other = $('turn-other').value.trim();
-    if (!ko || !other || (ko === turn.ko && other === turn.other)) return;
-    const changedTranslation = (mine ? other !== turn.other : ko !== turn.ko);
-    const changedOriginal = (mine ? ko !== turn.ko : other !== turn.other);
-    let line = '';
-    // keep as a glossary line only when just the translation was corrected (an original that was misheard is not a term)
-    if (changedTranslation && !changedOriginal && confirm('이 수정을 용어집에 추가할까요?\n다음부터 같은 말이 나오면 이 번역을 씁니다.')) {
-      const from = mine ? turn.ko : turn.other;
-      line = `${from.replace(/=/g, ' ')} = ${(mine ? other : ko).replace(/=/g, ' ')}`;
-    }
-    done({ ...turn, ko, other }, line);
+    if (!ko || !other) return;
+    const koChanged = ko !== turn.ko;
+    const otherChanged = other !== turn.other;
+    if (!koChanged && !otherChanged) return;
+    // Exactly one side changed: the AI re-translates the other side from it. Both changed: keep both as typed.
+    const source = koChanged && !otherChanged ? 'ko' : otherChanged && !koChanged ? 'other' : null;
+    const correctedTranslation = source === (mine ? 'other' : 'ko');
+    const askGlossary = correctedTranslation
+      ? () => confirm('이 수정을 용어집에 추가할까요?\n다음부터 같은 말이 나오면 이 번역을 씁니다.')
+      : () => false;
+    const glossaryLine = correctedTranslation
+      ? `${(mine ? turn.ko : turn.other).replace(/=/g, ' ')} = ${(mine ? other : ko).replace(/=/g, ' ')}`
+      : '';
+    done({ ko, other, source, askGlossary, glossaryLine });
   };
   dlg.showModal();
 }
@@ -133,10 +137,25 @@ function addTurn() {
       if (!turn?.ko || !turn?.other || li.classList.contains('failed')) return;
       ev.stopPropagation();
       const mine = turn.speaker === 'me'; // my words: the translation is the partner-language side
-      editTurn(turn, mine, (next, glossaryLine) => {
-        turn = next;
+      editTurn(turn, mine, async ({ ko, other, source, askGlossary, glossaryLine }) => {
+        const old = turn;
+        const keepGlossary = askGlossary();
+        if (!source) { turn = { ...turn, ko, other }; render(); return; }
+        // show the edit at once with the other side pending, then let the AI redo that side
+        turn = { ...turn, ko: source === 'ko' ? ko : '', other: source === 'other' ? other : '' };
         render();
-        if (glossaryLine) {
+        status('수정한 문장을 다시 번역하는 중…');
+        try {
+          const text = source === 'ko' ? ko : other;
+          const out = await client().generate({ ...textRequest({ text, speaker: source === 'ko' ? 'me' : 'partner', partner: partner(), glossary: settings.glossary }), maxTokens: 500 });
+          turn = source === 'ko' ? { ...old, ko, other: out.trim() } : { ...old, other, ko: out.trim() };
+          status('');
+        } catch (e) {
+          turn = { ...old, ko: source === 'ko' ? ko : old.ko, other: source === 'other' ? other : old.other };
+          status(`다시 번역하지 못해 ${source === 'ko' ? '상대어' : '한국어'}는 그대로 뒀습니다: ${e.message}`, true);
+        }
+        render();
+        if (keepGlossary && glossaryLine) {
           settings = { ...settings, glossary: `${settings.glossary ? `${settings.glossary.trimEnd()}\n` : ''}${glossaryLine}` };
           saveSettings(settings);
           status('용어집에 추가했습니다');
