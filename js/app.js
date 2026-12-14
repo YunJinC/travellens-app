@@ -587,11 +587,10 @@ function askLogin({ configured }) {
       $('login-switch').textContent = register ? '이미 계정이 있어요' : '계정 만들기';
       $('login-pass').autocomplete = register ? 'new-password' : 'current-password';
       $('login-note').textContent = cloud
-        ? (register ? '이메일과 비밀번호(8자 이상)를 정하세요. API 키는 비밀번호로 암호화되어 저장되며, 비밀번호를 잊으면 키를 다시 입력해야 합니다.' : '설정과 API 키를 다른 기기와 같이 쓰려면 로그인하세요.')
+        ? (register ? '아이디(또는 이메일)와 비밀번호(8자 이상)를 정하세요. API 키는 비밀번호로 암호화되어 저장되며, 비밀번호를 잊으면 키를 다시 입력해야 합니다.' : '설정과 API 키를 다른 기기와 같이 쓰려면 로그인하세요.')
         : (register ? '처음 한 번만: 사용할 아이디와 비밀번호(8자 이상)를 정하세요. 이 PC에 저장되고 다른 기기에서도 같은 설정을 씁니다.' : '');
     };
-    $('login-user').type = cloud ? 'email' : 'text';
-    $('login-user-label').textContent = cloud ? '이메일' : '아이디';
+    $('login-user-label').textContent = cloud ? '아이디 또는 이메일' : '아이디';
     $('login-skip').hidden = !cloud;
     $('login-switch').hidden = !cloud;
     $('login-error').textContent = '';
@@ -638,10 +637,10 @@ async function syncAccount() {
       const remote = await cloud.pull();
       if (remote) applyRemote(remote);
       else await cloud.push(settings); // first login: upload what this device already has
-      note = `로그인됨 (${cloud.user().email}): 설정과 API 키가 암호화되어 저장되고 다른 기기와 같이 씁니다.`;
+      note = `로그인됨 (${cloud.user().name}): 설정과 API 키가 암호화되어 저장되고 다른 기기와 같이 씁니다.`;
     } catch (e) {
       accountOn = e.code !== 'decrypt'; // never overwrite a copy we could not read
-      note = `로그인됨 (${cloud.user()?.email ?? ''}) 하지만 ${e.message}. 이 기기의 설정을 사용합니다.`;
+      note = `로그인됨 (${cloud.user()?.name ?? ''}) 하지만 ${e.message}. 이 기기의 설정을 사용합니다.`;
     }
   } else {
     const session = await getSession();

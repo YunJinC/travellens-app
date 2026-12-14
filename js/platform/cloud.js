@@ -13,6 +13,16 @@ const ITER = 210000;
 const b64 = (u8) => btoa(String.fromCharCode(...u8));
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
+const ID_DOMAIN = 'travellens.local';
+/** Login names without '@' become a private pseudo e-mail; real e-mails are used as typed. */
+export function toEmail(input) {
+  const v = String(input).trim().toLowerCase();
+  if (v.includes('@')) return v;
+  if (!/^[a-z0-9._-]{3,30}$/.test(v)) throw new CloudError('아이디는 영문 소문자·숫자·. _ - 3~30자로 입력하세요 (또는 이메일)', 'id');
+  return `${v}@${ID_DOMAIN}`;
+}
+export const shownName = (email) => (email?.endsWith(`@${ID_DOMAIN}`) ? email.slice(0, -ID_DOMAIN.length - 1) : email);
+
 export class CloudError extends Error {
   constructor(message, code) { super(message); this.code = code; }
 }
@@ -90,9 +100,10 @@ export function createCloud({ storage = globalThis.localStorage, fetchImpl = glo
   }
 
   return {
-    user: () => { const st = read(); return st?.refresh ? { email: st.email } : null; },
+    user: () => { const st = read(); return st?.refresh ? { email: st.email, name: shownName(st.email) } : null; },
 
     async signIn(email, password, { register = false } = {}) {
+      email = toEmail(email);
       const r = await http(register ? '/auth/v1/signup' : '/auth/v1/token?grant_type=password', { method: 'POST', body: { email, password } });
       if (!r.ok) throw authError(r);
       if (!r.json?.access_token) throw new CloudError('이메일 확인이 필요한 설정입니다. 관리자에게 문의하세요', 'confirm');
