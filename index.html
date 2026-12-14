@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="robots" content="noindex, nofollow">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://openrouter.ai https://generativelanguage.googleapis.com https://api.anthropic.com; img-src 'self' data:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://sehirihpvmqkciackfmq.supabase.co https://openrouter.ai https://generativelanguage.googleapis.com https://api.anthropic.com; img-src 'self' data:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#12110f">
   <title>TravelLens</title>
@@ -176,7 +176,7 @@
     <h2 id="login-title">로그인</h2>
     <p id="login-note" class="note"></p>
     <form id="login-form">
-      <label>아이디
+      <label><span id="login-user-label">아이디</span>
         <input id="login-user" autocomplete="username" autocapitalize="off" spellcheck="false" required>
       </label>
       <label>비밀번호
@@ -184,6 +184,10 @@
       </label>
       <p id="login-error" class="note" role="alert"></p>
       <button id="login-go" type="submit" class="primary">로그인</button>
+      <div class="row">
+        <button id="login-switch" type="button" hidden>계정 만들기</button>
+        <button id="login-skip" type="button" hidden>로그인 없이 쓰기</button>
+      </div>
     </form>
   </dialog>
 </body>

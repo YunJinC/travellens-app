@@ -10,18 +10,21 @@ import { createSpeaker } from './platform/tts.js';
 import { loadSettings, saveSettings as saveLocal } from './platform/store.js';
 import { initMenu } from './menu.js';
 import { getSession, login, logout, pullSettings, pushSettings } from './platform/account.js';
+import { createCloud } from './platform/cloud.js';
 
 const $ = (id) => document.getElementById(id);
 const Recognition = globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition;
 const MAX_TURNS = 100;
 
 let settings = loadSettings();
-let accountOn = false; // true once logged in to the personal server: settings are mirrored there
+let accountOn = false; // true once logged in (cloud or personal server): settings are mirrored there
+const cloudOff = (() => { try { return localStorage.getItem('travellens.cloud.off') === '1'; } catch { return false; } })();
+const cloud = cloudOff ? null : createCloud();
 
 /** Saves locally and, when logged in, to the server (best effort, latest wins). */
 function saveSettings(value) {
   const ok = saveLocal(value);
-  if (accountOn) pushSettings(value).catch(() => status('서버에 설정을 저장하지 못했습니다 (이 기기에는 저장됨)', true));
+  if (accountOn) (cloud ? cloud.push(value) : pushSettings(value)).catch(() => status('서버에 설정을 저장하지 못했습니다 (이 기기에는 저장됨)', true));
   return ok;
 }
 let turnSide = 'me';
@@ -577,20 +580,35 @@ $('fav-del').addEventListener('click', () => {
 function askLogin({ configured }) {
   return new Promise((resolve) => {
     const dlg = $('login');
-    $('login-title').textContent = configured ? '로그인' : '계정 만들기';
-    $('login-note').textContent = configured ? '' : '처음 한 번만: 사용할 아이디와 비밀번호(8자 이상)를 정하세요. 이 PC에 저장되고 다른 기기에서도 같은 설정을 씁니다.';
-    $('login-go').textContent = configured ? '로그인' : '계정 만들기';
-    $('login-pass').autocomplete = configured ? 'current-password' : 'new-password';
+    let register = !configured;
+    const paint = () => {
+      $('login-title').textContent = register ? '계정 만들기' : '로그인';
+      $('login-go').textContent = register ? '계정 만들기' : '로그인';
+      $('login-switch').textContent = register ? '이미 계정이 있어요' : '계정 만들기';
+      $('login-pass').autocomplete = register ? 'new-password' : 'current-password';
+      $('login-note').textContent = cloud
+        ? (register ? '이메일과 비밀번호(8자 이상)를 정하세요. API 키는 비밀번호로 암호화되어 저장되며, 비밀번호를 잊으면 키를 다시 입력해야 합니다.' : '설정과 API 키를 다른 기기와 같이 쓰려면 로그인하세요.')
+        : (register ? '처음 한 번만: 사용할 아이디와 비밀번호(8자 이상)를 정하세요. 이 PC에 저장되고 다른 기기에서도 같은 설정을 씁니다.' : '');
+    };
+    $('login-user').type = cloud ? 'email' : 'text';
+    $('login-user-label').textContent = cloud ? '이메일' : '아이디';
+    $('login-skip').hidden = !cloud;
+    $('login-switch').hidden = !cloud;
     $('login-error').textContent = '';
+    paint();
     dlg.addEventListener('cancel', (ev) => ev.preventDefault());
+    $('login-switch').onclick = () => { register = !register; paint(); };
+    $('login-skip').onclick = () => { try { sessionStorage.setItem('travellens.cloud.skip', '1'); } catch { /* ignore */ } dlg.close(); resolve(false); };
     $('login-form').onsubmit = async (ev) => {
       ev.preventDefault();
       $('login-go').disabled = true;
+      $('login-error').textContent = '';
       try {
-        await login($('login-user').value.trim(), $('login-pass').value, { register: !configured });
+        if (cloud) await cloud.signIn($('login-user').value.trim(), $('login-pass').value, { register });
+        else await login($('login-user').value.trim(), $('login-pass').value, { register });
         $('login-pass').value = '';
         dlg.close();
-        resolve();
+        resolve(true);
       } catch (e) {
         $('login-error').textContent = e.message;
       } finally {
@@ -601,29 +619,50 @@ function askLogin({ configured }) {
   });
 }
 
+function applyRemote(remote) {
+  // Remote settings win; the partner language and layout stay per device.
+  settings = { ...loadSettings({ getItem: () => JSON.stringify(remote) }), partner: settings.partner, flipTop: settings.flipTop };
+  saveLocal(settings);
+  renderQuickModels();
+}
+
 async function syncAccount() {
-  const session = await getSession();
-  if (!session.available) return;
-  if (!session.loggedIn) await askLogin(session);
-  accountOn = true;
-  try {
-    const remote = await pullSettings();
-    if (remote) {
-      // Server settings win; the partner language and layout stay per device.
-      settings = { ...loadSettings({ getItem: () => JSON.stringify(remote) }), partner: settings.partner, flipTop: settings.flipTop };
-      saveLocal(settings);
-      renderQuickModels();
-    } else {
-      await pushSettings(settings); // first login: upload what this device already has
+  let note;
+  if (cloud) {
+    let skipped = false;
+    try { skipped = sessionStorage.getItem('travellens.cloud.skip') === '1'; } catch { /* ignore */ }
+    if (!cloud.user() && !skipped) await askLogin({ configured: true });
+    if (!cloud.user()) return;
+    accountOn = true;
+    try {
+      const remote = await cloud.pull();
+      if (remote) applyRemote(remote);
+      else await cloud.push(settings); // first login: upload what this device already has
+      note = `로그인됨 (${cloud.user().email}): 설정과 API 키가 암호화되어 저장되고 다른 기기와 같이 씁니다.`;
+    } catch (e) {
+      accountOn = e.code !== 'decrypt'; // never overwrite a copy we could not read
+      note = `로그인됨 (${cloud.user()?.email ?? ''}) 하지만 ${e.message}. 이 기기의 설정을 사용합니다.`;
     }
-  } catch { /* keep local settings */ }
+  } else {
+    const session = await getSession();
+    if (!session.available) return;
+    if (!session.loggedIn) await askLogin(session);
+    accountOn = true;
+    try {
+      const remote = await pullSettings();
+      if (remote) applyRemote(remote);
+      else await pushSettings(settings);
+    } catch { /* keep local settings */ }
+    note = '로그인됨: 설정과 API 키가 이 PC 서버에 저장되어 다른 기기에서도 같이 씁니다.';
+  }
   $('logout').hidden = false;
   $('account-note').hidden = false;
-  $('account-note').textContent = '로그인됨: 설정과 API 키가 이 PC 서버에 저장되어 다른 기기에서도 같이 씁니다.';
+  $('account-note').textContent = note;
 }
 
 $('logout').addEventListener('click', async () => {
-  await logout();
+  if (cloud) await cloud.signOut(); else await logout();
+  try { sessionStorage.removeItem('travellens.cloud.skip'); } catch { /* ignore */ }
   location.reload();
 });
 
