@@ -290,3 +290,8 @@ dialog.phrase-show .note { color: #888; }
 .voice-set label { display: grid; gap: 4px; font-size: .85rem; color: var(--dim); }
 .voice-set select { min-height: 42px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); font: inherit; padding: 0 10px; }
 .voice-set .pill { justify-self: start; }
+
+.log li { position: relative; }
+.log li .turn-edit-btn { position: absolute; top: 0; right: 0; background: none; border: 0; font-size: 0.9rem; opacity: 0.6; padding: 4px 6px; }
+.log li p.big, .log li p.small { cursor: pointer; }
+.log li p.big { padding-right: 1.6rem; }

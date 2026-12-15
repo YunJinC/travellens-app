@@ -78,7 +78,12 @@ function addItem(log) {
   const small = document.createElement('p');
   big.className = 'big';
   small.className = 'small';
-  li.append(big, small);
+  const edit = document.createElement('button');
+  edit.type = 'button';
+  edit.className = 'turn-edit-btn';
+  edit.textContent = '✏️';
+  edit.setAttribute('aria-label', '수정');
+  li.append(big, small, edit);
   log.append(li);
   while (log.children.length > MAX_TURNS) log.firstChild.remove();
   return li;
@@ -139,6 +144,15 @@ function addTurn() {
     li.addEventListener('click', (ev) => {
       if (!turn?.ko || !turn?.other || li.classList.contains('failed')) return;
       ev.stopPropagation();
+      // Tap a line to hear it; the pencil opens the editor.
+      if (!ev.target.closest('.turn-edit-btn')) {
+        const p = ev.target.closest('p');
+        const text = p?.textContent?.trim();
+        if (!text || text === '…') return;
+        const isKo = p.classList.contains('big') === (li === bottom);
+        speaker.speak(text, isKo ? MY_LANGUAGE.tag : partner().tag);
+        return;
+      }
       const mine = turn.speaker === 'me'; // my words: the translation is the partner-language side
       editTurn(turn, mine, async ({ ko, other, source, askGlossary, glossaryLine }) => {
         const old = turn;
