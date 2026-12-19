@@ -7,6 +7,7 @@ const SILENCE = toBase64(new Uint8Array(CHUNK * 2)); // sent instead of the mic 
 const MAX_RECONNECTS = 3;
 
 function closeMessage(code, reason) {
+  if (code === 1011 || /quota|exhaust|rate|limit|429/i.test(reason)) return `실시간 통역 사용 한도에 걸렸을 수 있습니다 (코드 ${code}${reason ? `: ${reason.slice(0, 120)}` : ''}). 잠시 뒤 다시 시작하세요`;
   if (code === 1008 && /inactiv/i.test(reason)) return '실시간 통역: 오래 말이 없어 연결이 끊겼습니다. 다시 시작하세요';
   if (code === 1008 || code === 1007 || code === 4001 || code === 4003) return `실시간 통역 연결이 거부됐습니다${reason ? ` — ${reason.slice(0, 140)}` : ''}`;
   return `실시간 통역 연결이 끊겼습니다${reason ? ` — ${reason.slice(0, 140)}` : ''}`;
@@ -118,7 +119,7 @@ export function createLiveEngine({ getConfig, onTurn, onStatus = () => {}, onFat
     const text = closeMessage(ev.code, ev.reason ?? '');
     if (!s.everReady || ev.code === 1008 || s.tries >= MAX_RECONNECTS) return onFatal(text);
     s.tries++;
-    onStatus('실시간 통역 다시 연결하는 중…');
+    onStatus(`연결이 끊겨 다시 연결하는 중 (${s.tries}/${MAX_RECONNECTS}) — ${s.dir === 'me' ? '내 말' : '상대 말'} 쪽 세션, 코드 ${ev.code}${ev.reason ? `: ${String(ev.reason).slice(0, 100)}` : ''}`);
     setTimeout(() => { if (running) open(s); }, 500);
   }
 
