@@ -7,9 +7,9 @@ const DEFAULTS = {
   models: {},    // per provider
   favorites: [], // quick-switch list: 'provider|model'
   partner: 'en-US',
-  engine: 'webspeech', // 'webspeech' | 'audio'
+  engine: 'webspeech', // 'webspeech' | 'audio' | 'live'
   tts: true,
-  partial: true, // translate while speaking (Gemini only)
+  liveVoice: true, // real-time mode: play the translated voice
   glossary: '', // "마운자로 = Mounjaro" per line
   flipTop: true,
   voices: {}, // language tag -> speechSynthesis voiceURI (empty = device default)

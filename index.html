@@ -212,15 +212,16 @@
       <select id="engine">
         <option value="webspeech">브라우저 인식 (차례 버튼)</option>
         <option value="audio">LLM 음성 (화자 자동 구분)</option>
+        <option value="live">실시간 통역 (Gemini Live · 번역 음성)</option>
       </select>
     </label>
-    <p class="note">브라우저 인식: 내 차례·상대 차례를 버튼이나 화면 터치로 바꿉니다. LLM 음성: 언어를 듣고 화자를 자동으로 나눕니다(Gemini·OpenRouter, 음성이 제공자에게 전송됨).</p>
+    <p class="note">실시간 통역: 말하는 동안 바로 번역되고 번역 음성이 나옵니다(Gemini 키 필요, 유료 약 $0.04/분, 음성이 구글로 전송됨). 브라우저 인식: 내 차례·상대 차례를 버튼이나 화면 터치로 바꿉니다. LLM 음성: 언어를 듣고 화자를 자동으로 나눕니다(Gemini·OpenRouter, 음성이 제공자에게 전송됨).</p>
     <label>용어집 (한 줄에 하나: 한국어 = 번역)
       <textarea id="glossary" rows="4" spellcheck="false" placeholder="마운자로 = Mounjaro&#10;고덕 = 高德"></textarea>
     </label>
     <p class="note">번역이 틀리는 단어를 적어 두면 항상 그대로 번역합니다. 대화에서 번역 문장을 눌러 고칠 수도 있습니다.</p>
     <label class="check"><input id="tts" type="checkbox"> 사진 분석 결과를 음성으로 읽기</label>
-    <label class="check"><input id="partial" type="checkbox"> 말하는 중 미리 번역 (Gemini · 호출이 늘어 비용 약 9배)</label>
+    <label class="check"><input id="live-voice" type="checkbox"> 실시간 통역: 번역 음성 재생</label>
     <fieldset class="voice-set">
       <legend>목소리</legend>
       <label>언어 <select id="voice-lang"></select></label>

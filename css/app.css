@@ -96,7 +96,7 @@ button:disabled { opacity: .4; cursor: default; }
 .log .small { margin: 5px 0 0; font-size: .92rem; line-height: 1.4; color: var(--dim); overflow-wrap: anywhere; }
 .log li.failed .big { color: var(--danger); font-size: 1.05rem; font-weight: 600; }
 
-.interim { margin: 0; padding: 0 18px 12px; color: var(--dim); font-size: .95rem; white-space: pre-line; }
+.interim { margin: 0; padding: 0 18px 12px; color: var(--dim); font-size: .95rem; }
 .interim:empty { display: none; }
 
 #bar { flex: none; display: grid; gap: 8px; padding: 4px 2px; }

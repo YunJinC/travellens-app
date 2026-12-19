@@ -2,7 +2,7 @@
 import { createClient, PROVIDERS } from './llm/adapters.js';
 import { MY_LANGUAGE, PARTNER_LANGUAGES, partnerLanguage } from './core/languages.js';
 import { textRequest, audioRequest, parseAudioTurns, toTurn } from './core/interpreter.js';
-import { createPartialRunner } from './core/partial.js';
+import { createLiveEngine } from './platform/live-engine.js';
 import { isPhotoCommand, photoRequest, speechText } from './core/photo.js';
 import { createSpeechListener } from './platform/speech.js';
 import { createMicListener } from './platform/mic.js';
@@ -68,7 +68,7 @@ function status(message, error = false) {
 
 function idleStatus() {
   if (!running) return status('');
-  status(settings.engine === 'audio' ? '듣는 중 · 화자 자동 구분' : `듣는 중 · ${turnSide === 'me' ? '내' : '상대'} 차례`);
+  status(settings.engine === 'live' ? '실시간 통역 중 · 말하면 바로 번역됩니다' : settings.engine === 'audio' ? '듣는 중 · 화자 자동 구분' : `듣는 중 · ${turnSide === 'me' ? '내' : '상대'} 차례`);
 }
 
 // ------------------------------------------------------------ conversation log
@@ -281,41 +281,15 @@ function translateAudio(audio) {
 
 // ------------------------------------------------------------ listening
 
-// Preview translation while a sentence is still being spoken (Gemini only; a cheap model, never saved).
-const PARTIAL_MODEL = 'gemini-3.5-flash-lite';
-let interimHeard = '';
-let interimSide = 'me';
-let interimPreview = '';
-function renderInterim() {
-  const mine = interimSide === 'me';
-  // me speaking: the partner reads the preview on the top screen; partner speaking: I read it under their words
-  $('bottom-interim').textContent = !mine && interimPreview ? `${interimHeard}\n→ ${interimPreview}` : interimHeard;
-  $('top-interim').textContent = mine ? interimPreview : interimHeard;
-}
-const partialRunner = createPartialRunner({
-  translate(text, side, signal) {
-    if (!settings.partial || settings.provider !== 'gemini' || !settings.keys.gemini) return '';
-    const req = textRequest({ text, speaker: side.speaker, partner: partner(), glossary: settings.glossary });
-    const system = `${req.system} The text may be an unfinished sentence: translate only what is there, do not complete it.`;
-    return createClient({ provider: 'gemini', apiKey: settings.keys.gemini, model: PARTIAL_MODEL }).generate({ system, prompt: req.prompt, maxTokens: 200, signal });
-  },
-  onResult(translation) { interimPreview = translation; renderInterim(); },
-  onClear() { interimPreview = ''; interimHeard = ''; renderInterim(); },
-});
-
 const speech = Recognition && createSpeechListener({
   Recognition,
   getSide: () => ({ speaker: turnSide, lang: turnSide === 'me' ? MY_LANGUAGE.tag : partner().tag }),
   onInterim(text, side) {
     // I see what is being heard either way; the partner only sees their own words.
-    interimHeard = text;
-    interimSide = side.speaker;
-    renderInterim();
-    if (text) partialRunner.update(text, side);
-    else partialRunner.cancel();
+    $('bottom-interim').textContent = text;
+    $('top-interim').textContent = side.speaker === 'partner' ? text : '';
   },
   onFinal(text, side) {
-    partialRunner.cancel();
     if (side.speaker === 'me' && isPhotoCommand(text)) openPhoto();
     else translateText(text, side.speaker);
   },
@@ -331,9 +305,25 @@ const mic = createMicListener({
 });
 
 setVoicePrefs(settings);
+// Real-time mode (Gemini Live translation): two sessions on one mic, turns grow while the person is still talking.
+const liveViews = {};
+const live = createLiveEngine({
+  getConfig: () => ({ apiKey: settings.keys.gemini, partnerTag: partner().tag, glossary: settings.glossary, voice: settings.liveVoice !== false }),
+  onTurn(dir, original, translation, final) {
+    const view = (liveViews[dir] ??= addTurn());
+    view.show(toTurn({ speaker: dir, original, translation }));
+    if (final) {
+      delete liveViews[dir];
+      remember({ speaker: dir, original });
+    }
+  },
+  onStatus(text) { if (text) status(text); else if (running) idleStatus(); },
+  onFatal(message) { stopListening(message); },
+});
+
 const speaker = createSpeaker({
-  onStart() { speech?.pause(); mic.pause(); },
-  onEnd() { speech?.resume(); mic.resume(); },
+  onStart() { speech?.pause(); mic.pause(); live.mute(true); },
+  onEnd() { speech?.resume(); mic.resume(); live.mute(false); },
 });
 
 let engineNotice = '';
@@ -348,7 +338,9 @@ function useWebSpeech(notice) {
 async function startListening() {
   let llm;
   try {
-    if (!settings.keys[settings.provider]) throw new Error(`설정에서 ${PROVIDERS[settings.provider].label} API 키를 입력하세요`);
+    if (settings.engine === 'live') {
+      if (!settings.keys.gemini) throw new Error('실시간 통역은 설정에서 Gemini API 키를 입력해야 합니다');
+    } else if (!settings.keys[settings.provider]) throw new Error(`설정에서 ${PROVIDERS[settings.provider].label} API 키를 입력하세요`);
     llm = client();
     if (settings.engine === 'audio' && (await llm.audioSupported()) === false && speech) {
       // This model cannot hear audio: fall back to on-device recognition instead of failing mid-conversation.
@@ -365,7 +357,8 @@ async function startListening() {
   renderControls();
   status('마이크 준비 중…');
   try {
-    if (settings.engine === 'audio') await mic.start();
+    if (settings.engine === 'live') await live.start();
+    else if (settings.engine === 'audio') await mic.start();
     else speech.start();
   } catch (e) {
     return stopListening(e.name === 'NotAllowedError' ? '마이크 권한이 필요합니다' : `마이크를 시작할 수 없습니다: ${e.message}`);
@@ -380,10 +373,11 @@ function stopListening(errorMessage = '') {
   running = false;
   speech?.stop();
   mic.stop();
+  live.stop();
+  for (const k of Object.keys(liveViews)) delete liveViews[k];
   session.abort();
   wakeLock?.release().catch(() => {});
   wakeLock = null;
-  partialRunner.cancel();
   $('top-interim').textContent = '';
   $('bottom-interim').textContent = '';
   renderControls();
@@ -564,7 +558,7 @@ function openSettings(message = '') {
   $('provider').value = draft.provider;
   $('engine').value = draft.engine;
   $('tts').checked = draft.tts;
-  $('partial').checked = draft.partial;
+  $('live-voice').checked = draft.liveVoice !== false;
   $('sfx').checked = draft.sfx !== false;
   showVoiceFields();
   void checkNewVersion();
@@ -597,7 +591,7 @@ function saveDialog() {
   draft.engine = $('engine').value;
   draft.glossary = $('glossary').value;
   draft.tts = $('tts').checked;
-  draft.partial = $('partial').checked;
+  draft.liveVoice = $('live-voice').checked;
   draft.sfx = $('sfx').checked;
   keepVoiceFields();
   if (running) stopListening();
