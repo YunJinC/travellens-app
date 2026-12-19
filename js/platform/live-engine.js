@@ -70,6 +70,8 @@ export function createLivePlayer() {
       const bin = atob(base64);
       const n = Math.floor(bin.length / 2);
       if (!n) return;
+      // The model sends audio faster than real time. Skip what would play more than 1.5 s late: a long queue keeps the microphone muted and the user's own speech is lost.
+      if (next - context.currentTime > 1.5) return;
       const buf = context.createBuffer(1, n, 24000);
       const data = buf.getChannelData(0);
       for (let i = 0; i < n; i++) {
@@ -84,7 +86,7 @@ export function createLivePlayer() {
       next += buf.duration;
     },
     /** true while audio is still queued (plus a short tail so the room echo has died away). */
-    get busy() { return !!context && next + 0.3 > context.currentTime; },
+    get busy() { return !!context && next + 0.15 > context.currentTime; },
   };
 }
 
