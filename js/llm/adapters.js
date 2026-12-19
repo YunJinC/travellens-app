@@ -72,6 +72,63 @@ async function requestJson(fetchImpl, url, { method = 'GET', headers = {}, body,
   return json;
 }
 
+/** POST that reads a Server-Sent-Events reply and calls onData(json) for every `data:` event. */
+async function requestSse(fetchImpl, url, { headers = {}, body, signal, onData, timeoutMs = TIMEOUT_MS } = {}) {
+  const ctl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ctl.abort(); }, timeoutMs);
+  const onAbort = () => ctl.abort();
+  if (signal) {
+    if (signal.aborted) ctl.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  try {
+    const res = await fetchImpl(url, {
+      method: 'POST', headers, body: JSON.stringify(body), signal: ctl.signal, redirect: 'error', referrerPolicy: 'no-referrer',
+    });
+    if (!res.ok) {
+      let json = null;
+      try { json = await res.json(); } catch { /* not JSON */ }
+      const detail = String(json?.error?.message ?? '').slice(0, 200);
+      throw new LlmError([`HTTP ${res.status}`, hint(res.status), detail].filter(Boolean).join(' — '), { status: res.status });
+    }
+    const feed = (line) => {
+      if (!line.startsWith('data:')) return;
+      const data = line.slice(5).trim();
+      if (!data || data === '[DONE]') return;
+      let json;
+      try { json = JSON.parse(data); } catch { return; }
+      onData(json);
+    };
+    if (!res.body?.getReader) {
+      for (const line of (await res.text()).split(/\r?\n/)) feed(line);
+      return;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.search(/\r?\n/)) >= 0) {
+        feed(buf.slice(0, nl));
+        buf = buf.slice(buf.indexOf('\n', nl) + 1);
+      }
+    }
+    feed(buf + decoder.decode());
+  } catch (e) {
+    if (e instanceof LlmError) throw e;
+    if (timedOut) throw new LlmError('응답 시간 초과', { kind: 'timeout' });
+    if (ctl.signal.aborted) throw new LlmError('요청 취소', { kind: 'aborted' });
+    throw new LlmError('네트워크 오류 — 연결을 확인하세요', { kind: 'network' });
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
 function finish(text) {
   const out = String(text ?? '').trim();
   if (!out) throw new LlmError('텍스트 응답 없음', { kind: 'empty' });
@@ -144,19 +201,38 @@ const gemini = {
   label: 'Gemini',
   defaultModel: 'gemini-3.5-flash',
   supportsAudio: true,
-  async generate({ fetchImpl, apiKey, model }, { system, prompt, images, audio, maxTokens, signal }) {
+  async generate({ fetchImpl, apiKey, model }, { system, prompt, images, audio, maxTokens, signal, onPartial }) {
     if (!/^[A-Za-z0-9._-]+$/.test(model)) throw new LlmError('모델 ID를 확인하세요', { kind: 'config' });
     const parts = [{ text: prompt }];
     for (const image of images) parts.push({ inlineData: { mimeType: image.mimeType, data: image.data } });
     if (audio) parts.push({ inlineData: { mimeType: audio.mimeType, data: audio.data } });
     const body = { contents: [{ role: 'user', parts }], generationConfig: { maxOutputTokens: maxTokens } };
     if (system) body.systemInstruction = { parts: [{ text: system }] };
-    const call = (payload) => requestJson(fetchImpl, `${GEMINI}/models/${model}:generateContent`, {
+    // With onPartial the reply is streamed: onPartial(textSoFar) fires as text arrives, the final text is still returned.
+    const callStream = async (payload) => {
+      let text = '';
+      let last = null;
+      await requestSse(fetchImpl, `${GEMINI}/models/${model}:streamGenerateContent?alt=sse`, {
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+        body: payload,
+        signal,
+        onData(chunk) {
+          last = chunk;
+          const add = (chunk.candidates?.[0]?.content?.parts ?? []).filter((p) => !p.thought).map((p) => p.text ?? '').join('');
+          if (!add) return;
+          text += add;
+          try { onPartial(text.trim()); } catch { /* a display error must not break the request */ }
+        },
+      });
+      if (!last?.candidates?.length) throw new LlmError('응답 없음 (안전 필터일 수 있음)', { kind: 'refusal' });
+      return { candidates: [{ content: { parts: [{ text }] } }] };
+    };
+    const call = (payload) => (onPartial ? callStream(payload) : requestJson(fetchImpl, `${GEMINI}/models/${model}:generateContent`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
       body: payload,
       signal,
-    });
+    }));
     // Thinking is the largest latency cost for translation/description; ask for as little as the model allows.
     const thinking = geminiThinking(model);
     let json;
@@ -264,13 +340,13 @@ export function createClient({ provider, apiKey, model, fetchImpl = globalThis.f
     model: ctx.model,
     supportsAudio: p.supportsAudio,
     audioSupported: () => (p.audioSupported ? p.audioSupported(ctx) : Promise.resolve(p.supportsAudio ? true : false)),
-    async generate({ system = '', prompt, image = null, images = [], audio = null, maxTokens = 8000, signal } = {}) {
+    async generate({ system = '', prompt, image = null, images = [], audio = null, maxTokens = 8000, signal, onPartial } = {}) {
       images = image ? [image, ...images] : images; // providers always get a list (menus send several pages)
       needKey();
       // Overloaded models (503/502/504) are usually back within a second or two: retry quietly before showing an error.
       for (let attempt = 0; ; attempt++) {
         try {
-          return await p.generate(ctx, { system, prompt, images, audio, maxTokens, signal });
+          return await p.generate(ctx, { system, prompt, images, audio, maxTokens, signal, onPartial });
         } catch (e) {
           const transient = e instanceof LlmError && [500, 502, 503, 504].includes(e.status);
           if (!transient || attempt >= RETRIES || signal?.aborted) throw e;

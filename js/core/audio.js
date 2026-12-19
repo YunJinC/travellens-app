@@ -13,7 +13,7 @@ export function rms(frame) {
 export function createSegmenter({
   sampleRate, onUtterance,
   minThreshold = 0.015, ratio = 3,
-  silenceMs = 900, minSpeechMs = 350, maxMs = 20000, prerollMs = 300,
+  silenceMs = 650, minSpeechMs = 350, maxMs = 20000, prerollMs = 300,
 }) {
   const ms = (n) => (n / sampleRate) * 1000;
   let noise = minThreshold / ratio;

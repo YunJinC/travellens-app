@@ -201,7 +201,12 @@ async function translateText(text, speaker) {
   const { signal } = session;
   const t0 = performance.now();
   try {
-    const translation = await client().generate({ ...textRequest({ text, speaker, partner: partner(), glossary: settings.glossary }), maxTokens: 500, signal });
+    const translation = await client().generate({
+      ...textRequest({ text, speaker, partner: partner(), glossary: settings.glossary }),
+      maxTokens: 500,
+      signal,
+      onPartial: (translation) => view.show(toTurn({ speaker, original: text, translation })), // text appears as it is produced
+    });
     view.show(toTurn({ speaker, original: text, translation }));
     console.info(`translate: ${Math.round(performance.now() - t0)}ms`);
     if (running) idleStatus();
