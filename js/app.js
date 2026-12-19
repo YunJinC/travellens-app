@@ -2,6 +2,7 @@
 import { createClient, PROVIDERS } from './llm/adapters.js';
 import { MY_LANGUAGE, PARTNER_LANGUAGES, partnerLanguage } from './core/languages.js';
 import { textRequest, audioRequest, parseAudioTurns, toTurn } from './core/interpreter.js';
+import { createPartialRunner } from './core/partial.js';
 import { isPhotoCommand, photoRequest, speechText } from './core/photo.js';
 import { createSpeechListener } from './platform/speech.js';
 import { createMicListener } from './platform/mic.js';
@@ -280,15 +281,41 @@ function translateAudio(audio) {
 
 // ------------------------------------------------------------ listening
 
+// Preview translation while a sentence is still being spoken (Gemini only; a cheap model, never saved).
+const PARTIAL_MODEL = 'gemini-3.5-flash-lite';
+let interimHeard = '';
+let interimSide = 'me';
+let interimPreview = '';
+function renderInterim() {
+  const mine = interimSide === 'me';
+  // me speaking: the partner reads the preview on the top screen; partner speaking: I read it under their words
+  $('bottom-interim').textContent = !mine && interimPreview ? `${interimHeard}\n→ ${interimPreview}` : interimHeard;
+  $('top-interim').textContent = mine ? interimPreview : interimHeard;
+}
+const partialRunner = createPartialRunner({
+  translate(text, side, signal) {
+    if (!settings.partial || settings.provider !== 'gemini' || !settings.keys.gemini) return '';
+    const req = textRequest({ text, speaker: side.speaker, partner: partner(), glossary: settings.glossary });
+    const system = `${req.system} The text may be an unfinished sentence: translate only what is there, do not complete it.`;
+    return createClient({ provider: 'gemini', apiKey: settings.keys.gemini, model: PARTIAL_MODEL }).generate({ system, prompt: req.prompt, maxTokens: 200, signal });
+  },
+  onResult(translation) { interimPreview = translation; renderInterim(); },
+  onClear() { interimPreview = ''; interimHeard = ''; renderInterim(); },
+});
+
 const speech = Recognition && createSpeechListener({
   Recognition,
   getSide: () => ({ speaker: turnSide, lang: turnSide === 'me' ? MY_LANGUAGE.tag : partner().tag }),
   onInterim(text, side) {
     // I see what is being heard either way; the partner only sees their own words.
-    $('bottom-interim').textContent = text;
-    $('top-interim').textContent = side.speaker === 'partner' ? text : '';
+    interimHeard = text;
+    interimSide = side.speaker;
+    renderInterim();
+    if (text) partialRunner.update(text, side);
+    else partialRunner.cancel();
   },
   onFinal(text, side) {
+    partialRunner.cancel();
     if (side.speaker === 'me' && isPhotoCommand(text)) openPhoto();
     else translateText(text, side.speaker);
   },
@@ -356,6 +383,7 @@ function stopListening(errorMessage = '') {
   session.abort();
   wakeLock?.release().catch(() => {});
   wakeLock = null;
+  partialRunner.cancel();
   $('top-interim').textContent = '';
   $('bottom-interim').textContent = '';
   renderControls();
@@ -536,6 +564,7 @@ function openSettings(message = '') {
   $('provider').value = draft.provider;
   $('engine').value = draft.engine;
   $('tts').checked = draft.tts;
+  $('partial').checked = draft.partial;
   $('sfx').checked = draft.sfx !== false;
   showVoiceFields();
   void checkNewVersion();
@@ -568,6 +597,7 @@ function saveDialog() {
   draft.engine = $('engine').value;
   draft.glossary = $('glossary').value;
   draft.tts = $('tts').checked;
+  draft.partial = $('partial').checked;
   draft.sfx = $('sfx').checked;
   keepVoiceFields();
   if (running) stopListening();

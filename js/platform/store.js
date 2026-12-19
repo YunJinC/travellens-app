@@ -9,6 +9,7 @@ const DEFAULTS = {
   partner: 'en-US',
   engine: 'webspeech', // 'webspeech' | 'audio'
   tts: true,
+  partial: true, // translate while speaking (Gemini only)
   glossary: '', // "마운자로 = Mounjaro" per line
   flipTop: true,
   voices: {}, // language tag -> speechSynthesis voiceURI (empty = device default)
